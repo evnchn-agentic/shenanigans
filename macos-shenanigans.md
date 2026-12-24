@@ -142,3 +142,43 @@ irreversible without a backup, and can self-match).
 `os.path.realpath('/tmp')` → `/private/tmp`. Any code comparing a resolved path against a
 literal `/tmp/...` prefix — sandbox allowlists, "is this file inside my temp dir?" checks —
 fails on macOS only. Compare resolved-against-resolved, never resolved-against-literal.
+
+## §7: memory leaks that are not in your code, and that killing your job may not fix
+
+You tap the TV and the fridge works again. The leak is not in your code, the process that caused it
+looks small, and the cure can have nothing to do with it. The Linux habit (find the fat PID, kill it) points at the wrong thing.
+
+**Symptom:** the Mac swaps, freezes or logs you out, yet the processes you can see add up to far less than the memory used.
+**First hints, not proof (no sudo needed on macOS 26.6.2, other versions may want it):**
+
+```console
+$ ioclasscount | grep '^IOSurface ='          # about 1,000 on an idle Mac here, 18,326 in the leak: row 1 or 2
+$ zprint | grep 'kalloc.1024'                 # inuse column x 1 KiB; GiB and climbing: row 3 or 4 (data_shared.* on macOS 26.3)
+$ footprint $(pgrep -f Virtualization.VirtualMachine) | grep phys_footprint    # row 5
+$ vm_stat | grep -E 'wired|compressor'
+```
+
+| # | basis | who triggers it | what holds the memory | what gives it back | how to avoid it |
+|---|---|---|---|---|---|
+| 1 | measured + reported | Playwright **WebKit** recording trace screenshots or video while **every display is asleep** | WindowServer keeps the surfaces of each captured frame; closing the browser does not help | **Wake the display:** `caffeinate -u -d -t 25` | Hold it awake: `caffeinate -d -i <cmd>` (already asleep: run `caffeinate -u -t 5` first; `-u` alone is not enough), or set `screenshots: false` in the `trace` option. Chromium and Firefox did not pile up |
+| 2 | reported | An app that calls `SCScreenshotManager.captureImage(in:)` | The app leaks each image, but the memory is billed to WindowServer, so the app looks small | Fix or quit the app | Use `captureImage(contentFilter:configuration:)`, which did not leak |
+| 3 | measured + reported | **Scripts started through their `#!` line**, above all scripts that start scripts | kernel zone `data.kalloc.1024`, about 1 KiB per launch | No way found except a reboot; stopping the scripts stops the growth | In a hot loop run `sh file.sh`, not `./file.sh`; do the loop inside one process |
+| 4 | reported | Claude Code sessions still running after an npm reinstall replaced their files, while monitoring software looks up their path | same zone, 1 KiB per lookup | Reported: only a reboot; restarting the sessions stops the growth | Restart long sessions after an update. The exact kernel trigger is unknown: deleting a running copy of `sleep` did not reproduce it |
+| 5 | reported | A Linux VM on Apple's Virtualization.framework (Colima `vz` and similar) | the VM process stays near its peak even after the guest frees them | Stop or restart the VM | Give the VM a low memory limit, or use a runtime with its own VM monitor (krunkit, OrbStack); switching means recreating the VM, so back up first |
+| 6 | reported | A Metal program that frees a residency set (such as model weights) before doing any GPU work | wired GPU memory | Exit the program | Do one tiny piece of GPU work before freeing; llama.cpp does so since PR 26082 |
+
+**Evidence**
+- Row 1: measured (macOS 26.6.2, 48 GiB): waking the display took 18,326 surfaces to 789 and compressed data from 111 to 17 GiB within 3 s.
+  A/B/C run, same 46 WebKit tests, about 60 s each: display awake with traces on, 802 to 855 surfaces; display asleep with `screenshots: false`,
+  844 to 843; display asleep with traces on, 843 to 1,968 and 2.5 GiB more compressed data. Waking the display took the surfaces back to 812, but only
+  0.4 of those 2.5 GiB came back within two minutes; what holds the rest is not known. Cause, conditions and cures: [playwright#43066](https://github.com/microsoft/playwright/issues/43066) (closed: no better fix than the workaround on their side; Apple FB25101947).
+- Row 3, measured on macOS 26.6.2, 400 to 1,000 launches each: `#!/bin/sh`, `#!/bin/bash`, `#!/usr/bin/env bash` and `#!/bin/zsh` cost about 1 KiB
+  per launch and a script that starts a script about 2; a binary, `sh file.sh` and `bash -c` cost about 0. After 27 days up the zone held 1.1 GiB.
+  [Photon](https://photon.codes/blog/we-found-a-kernel-memory-leak-in-macos-that-any-shell-script-can-trigger), on 26.5, saw about 0 for a lone script and
+  1 KiB for each nested one, found the script paths in the leaked buffers, and lost 12.3 GB in 38 days on one machine.
+- Rows 2, 4, 5 and 6 are reported by others, not reproduced here: [interspace#9](https://github.com/cnrad/interspace/pull/9),
+  [claude-code#113733](https://github.com/anthropics/claude-code/issues/113733), [macos-container-vm-memory](https://github.com/nagstaku/macos-container-vm-memory),
+  [llama.cpp#25937](https://github.com/ggml-org/llama.cpp/issues/25937).
+
+**Not on this list?** Rule out the ordinary causes (a big process, your own code), then search the web for the symptom plus the name of the holder (`WindowServer`, `IOSurface`, the zone name) before
+telling anyone that only a reboot helps.
