@@ -29,7 +29,7 @@ Same genus: the surprise is in the tool, not your code.
 | [`python-shenanigans.md`](python-shenanigans.md) | writing or installing Python |
 | [`cpp-shenanigans.md`](cpp-shenanigans.md) | writing or reviewing C or C++ (undefined behavior a green `-O2` build can hide) |
 | [`applescript-shenanigans.md`](applescript-shenanigans.md) | any osascript / AppleScript automation on macOS |
-| [`macos-shenanigans.md`](macos-shenanigans.md) | any filename / path / asset check on a Mac that a Linux server will re-run |
+| [`macos-shenanigans.md`](macos-shenanigans.md) | any filename / path / asset check on a Mac that a Linux server will re-run; any `sort` / `uniq` / `comm` / `awk ==` on a Mac over text that is not plain English |
 | [`claude-code-shenanigans.md`](claude-code-shenanigans.md) | letting an agent run **unattended** — the command shapes that halt it at an approval prompt |
 
 ## Using these with an AI coding agent
