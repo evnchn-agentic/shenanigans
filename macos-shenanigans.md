@@ -182,3 +182,56 @@ $ vm_stat | grep -E 'wired|compressor'
 
 **Not on this list?** Rule out the ordinary causes (a big process, your own code), then search the web for the symptom plus the name of the holder (`WindowServer`, `IOSurface`, the zone name) before
 telling anyone that only a reboot helps.
+
+## §8: on macOS 26 and later, `sort -u`, `uniq`, `comm`, `join` and `awk ==` treat different non-Latin text as EQUAL
+
+A failed build, counted as a pass on a stock macOS 26 (`LANG=en_US.UTF-8`):
+
+```console
+$ printf '✅ build\n❌ build\n✅ build\n' | sort | uniq -c
+   3 ✅ build
+$ printf '中環,10\n旺角,10\n' | sort -u
+中環,10
+$ awk 'BEGIN { print ("中環" == "旺角") }'
+1
+```
+
+Exit code 0, nothing on stderr. **New in macOS 26, still in 27:** 15.8.3 gets these right; 26.5.2, 26.7.3
+and 27.2.1 do not. The
+`en_US.UTF-8` table is byte-identical on 15.8.3 and 26.7.3, so the comparison code changed, not the data. On
+15.8.3 `strcoll("甲", "乙")` returns 9945, their code-point difference. On 26.5.2 it returns 0, and such characters
+are skipped: `server❌` equals `server` too.
+
+That covers all 20,992 basic Chinese characters, kana, Hangul, Greek, Cyrillic, the emoji, `✅`/`❌`, and
+`–`/`—`. 24 other locales link to the same table, among them `en_GB`, `en_HK`, `de_DE` and `fr_FR`. Others have
+their own gaps: `ru_RU` tells Cyrillic apart and still merges Chinese and `✅`/`❌`.
+
+Lines that also differ in ASCII survive, which is why it hides: `中環 10` / `旺角 12` is fine, and
+`中環 10` / `旺角 10` is one line. Length does not save you either: `uniq`, `comm`
+and `awk ==` merge `旺角` and `尖沙咀`. Only `sort -u` also looks at length and keeps those two apart.
+
+| Wrong | Right on the same input |
+|---|---|
+| `sort -u`, `uniq`, `comm`, `join`, `awk` `==` / `!=`, `expr =`, Homebrew `gsort -u` and `gcomm` | `[ = ]`, `[[ == ]]`, `awk '!seen[$0]++'`, `grep -Fx`, `diff`, `sqlite3`, `perl`, Python |
+
+Homebrew's `guniq` compares correctly, but `sort | guniq -c` is still wrong: `sort` leaves equal lines
+scattered, so `guniq` counts each run separately.
+
+**Cure: compare bytes.** Per command, or once for the whole session or script:
+
+```bash
+LC_ALL=C sort -u names.txt     # one command; in a pipeline EVERY stage needs it
+export LC_COLLATE=C            # whole script; keeps UTF-8 for `wc -m`, `cut -c`, `tr`
+```
+
+- ✗ `LC_ALL=C sort | uniq -c`: the prefix covers `sort` only, and `uniq` still merges.
+- ✗ `LC_COLLATE=C` does nothing if `LC_ALL` is already set to something else; `LC_ALL` wins.
+- ✗ Switching to `zh_HK.UTF-8` fixes most Chinese and merges `✅`/`❌`, kana and accents instead.
+- Side effect of the cure: capitals sort before lowercase, in `ls` and globs too.
+
+**Your Linux CI will not catch it.** On Debian 13 (glibc) and Alpine 3.25 (musl), both with
+`LC_ALL=en_US.UTF-8`, the three examples above come out right, so a script can pass there and miscount on the
+laptop. (Old glibc had a similar bug: [Launchpad 1774857](https://bugs.launchpad.net/bugs/1774857).)
+
+**Burned:** 12 lines tagged `全民百科` and 6 tagged `健康源` came back from `uniq -c` as `18 全民百科`.
+The second source vanished from the tally.
